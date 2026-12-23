@@ -29,3 +29,23 @@ import Testing
     #expect(!TranslationTranscript.isStop("Don't stop."))
     #expect(!TranslationTranscript.isStop("Stop the music."))
 }
+
+@Test func realtimeSessionUpdateIsValidJSON() throws {
+    let json = try RealtimeTranslation.sessionUpdate()
+    let event = try #require(JSONSerialization.jsonObject(with: Data(json.utf8)) as? [String: Any])
+    #expect(event["type"] as? String == "session.update")
+    let session = try #require(event["session"] as? [String: [String: [String: String]]])
+    #expect(session["audio"]?["output"]?["language"] == "en")
+}
+
+@Test func realtimeErrorsShowOnlySafeCodes() {
+    var transcript = TranslationTranscript()
+    let failure = Data(#"{"type":"error","error":{"code":"invalid_api_key","message":"secret"}} "#.utf8)
+    do {
+        _ = try transcript.consume(failure)
+        Issue.record("Expected server error")
+    } catch {
+        #expect(error.localizedDescription.contains("invalid_api_key"))
+        #expect(!error.localizedDescription.contains("secret"))
+    }
+}
