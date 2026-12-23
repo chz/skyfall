@@ -944,6 +944,7 @@ final class ReplySpeaker: NSObject, AVSpeechSynthesizerDelegate {
 @MainActor
 final class AppDelegate: NSObject, NSApplicationDelegate {
     private let demo: Bool
+    private let azerbaijaniVoice = AzerbaijaniVoice()
     private let voiceHealth = VoiceHealth()
     private let replySpeaker = ReplySpeaker()
     private var voicePreview: Task<Void, Never>?
@@ -1617,6 +1618,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         menu.addItem(withTitle: "Stop", action: #selector(menuStop), keyEquivalent: "").target = self
         menu.addItem(withTitle: "History…", action: #selector(showActionLog), keyEquivalent: "").target = self
         menu.addItem(.separator())
+        if !demo, !focusTest {
+            menu.addItem(withTitle: "Azərbaycan dili · GPT Realtime…",
+                         action: #selector(openAzerbaijaniVoice), keyEquivalent: "").target = self
+        }
         // installTypeShortcut adds its shortcut.
         menu.addItem(withTitle: "Type a request…", action: #selector(openRequestField), keyEquivalent: "").target = self
         menu.addItem(.separator())
@@ -1766,7 +1771,22 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         requestPolicyChange(policy)
     }
 
+    @objc private func openAzerbaijaniVoice() {
+        // Avoid running two recognizers against the same utterance.
+        if store.snapshot.micEnabled { muteForTyping() }
+        azerbaijaniVoice.show { [weak self] text in
+            guard let self else { return }
+            if TranslationTranscript.isStop(text) {
+                self.stopRequest()
+            } else {
+                self.field.hide()
+                self.submitTyped(text)
+            }
+        }
+    }
+
     @objc private func menuStop() {
+        azerbaijaniVoice.dismiss()
         stopRequest()
     }
 

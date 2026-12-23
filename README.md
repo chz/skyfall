@@ -50,20 +50,38 @@ uses Parakeet TDT with Silero VAD, or Apple's SpeechAnalyzer.
 
 | Private by default | Review before action | Voice or text |
 | --- | --- | --- |
-| Screen frames, prompts, transcripts, and logs stay on this Mac. | Asks before it acts in an app; irreversible actions always ask first. | Use the menu bar, with optional on-device speech input. |
+| The default voice modes and screen processing run locally. | Asks before it acts in an app; irreversible actions always ask first. | Use the menu bar, with optional on-device speech input. |
+
+## Azərbaycan dilində səsli idarəetmə (experimental fork)
+
+Build this branch using the instructions below. The upstream release does not include this panel.
+
+1. Menyu sətrində Skyfall → **Azərbaycan dili · GPT Realtime…** seç.
+2. OpenAI API açarını daxil et. Açar tətbiq bağlanana qədər yaddaşda qalır.
+3. **Danış** düyməsini bas, “Safari-ni aç” de, sonra **Bitir** düyməsini bas.
+4. İngiliscə əmri yoxla, lazım olsa düzəlt və **İcra et** düyməsini bas.
+   Tərcümə yazdırdığın mətni və xüsusi adları da dəyişə bilər.
+
+This optional mode streams microphone audio to OpenAI's paid Realtime Translation API
+only between Danış and Bitir (up to 30 seconds). Cancel stops streaming and discards
+the result. Audio already sent cannot be recalled. The app can also read OPENAI_API_KEY
+from its launch environment. Screen images and local planning stay on the Mac.
+Opening the panel mutes the regular recognizer. Unmute it from the menu to resume.
+Only reviewed commands enter the normal typed request path. A standalone “Stop”
+uses Skyfall's stop action. Use the existing global stop shortcut for immediate stops.
 
 ## Design goals
 
 - Run planning and screen understanding through models installed on this Mac;
-  reject hosted inference.
+  keep planning local.
 - Keep screen frames, prompts, transcripts and action logs on the Mac.
-- Never call a hosted model API or accept a non-loopback inference endpoint.
+- Only the optional GPT Realtime panel sends audio to a hosted model.
 - Ask before acting: no mouse or keyboard event reaches an app the user has
   not allowed, and only a physical click or a spoken yes allows one.
 - Keep a global stop shortcut, and confirm irreversible actions.
 
 Model downloads may use the internet. Once downloaded, inference is local, and
-Skyfall itself never sends model inputs to a hosted service.
+the default voice modes and planner run locally.
 
 ## How it works
 
@@ -357,7 +375,7 @@ No Python, no HTTP, no subprocess on the hot path:
   <img src="docs/images/voice-pipeline.png" alt="Timeline of the spoken request 'Okay, open the calendar': the microphone signal, voice detection closing the sentence after 300 ms of quiet, the screen being read while the person still speaks, the action being planned from the text made at the pause, the final text from Parakeet, and the filler word removed. Below it, the five things a sentence can be: a request, unfinished, an answer, stop, or a filler" width="900">
 </p>
 
-Speech is turned into text on your Mac; the audio is never uploaded. The
+In the two local modes, speech is turned into text on your Mac. The
 drawing is an example with the app's default timings. What happens on the way:
 
 - **Listening.** Skyfall resamples the microphone to 16 kHz and, on a device with
