@@ -1,12 +1,25 @@
 import Foundation
 
 enum TranslationError: LocalizedError {
-    case microphone, connection, empty, timeout, overflow
+    case microphone, empty, timeout, overflow
     case api(String), http(Int), network(Int)
+    case stage(String, Int), malformed, invalidKey
+
+    static func diagnose(_ error: Error, at stage: String, http: Int? = nil, close: Int = 0) -> Self {
+        if let known = error as? Self { return known }
+        if let http, http >= 400 { return .http(http) }
+        let ns = error as NSError
+        if ns.domain == NSURLErrorDomain { return .network(ns.code) }
+        if close > 0 { return .stage("WebSocket bağlandı", close) }
+        return .stage(stage, ns.code)
+    }
+
     var errorDescription: String? {
         switch self {
         case .microphone: "Mikrofonu və ona giriş icazəsini yoxla."
-        case .connection: "OpenAI bağlantısı kəsildi və ya cavab oxunmadı."
+        case .stage(let name, let code): "\(name) · xəta \(code)"
+        case .malformed: "Realtime cavabının formatı tanınmadı."
+        case .invalidKey: "Açardakı boşluğu və ya əlavə simvolları sil."
         case .api(let code): "OpenAI xətası (\(code))."
         case .http(401): "OpenAI API açarını yoxla (HTTP 401)."
         case .http(403): "OpenAI girişə icazə vermədi (HTTP 403)."
@@ -22,28 +35,30 @@ enum TranslationError: LocalizedError {
 
 struct TranslationTranscript {
     private var text = ""
+    private(set) var ready = false
 
     mutating func consume(_ data: Data) throws -> String? {
-        struct Event: Decodable {
-            let type: String
-            let delta: String?
-            struct Failure: Decodable { let code: String? }
-            let error: Failure?
+        guard let event = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] else {
+            throw TranslationError.malformed
         }
-        let event = try JSONDecoder().decode(Event.self, from: data)
-        switch event.type {
+        if let error = event["error"] as? [String: Any] {
+            // Do not display server messages or arbitrary payloads.
+            let code = (error["code"] ?? error["type"]) as? String ?? "unknown"
+            let safe = code.wholeMatch(of: /[a-z_0-9]{1,64}/) != nil
+            throw TranslationError.api(safe ? code : "unknown")
+        }
+        guard let type = event["type"] as? String else { throw TranslationError.malformed }
+        switch type {
+        case "session.updated": ready = true
         case "session.output_transcript.delta":
-            guard let delta = event.delta else { throw TranslationError.connection }
+            guard let delta = event["delta"] as? String else { throw TranslationError.malformed }
             text += delta
         case "session.closed":
             let result = text.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !result.isEmpty else { throw TranslationError.empty }
             return result
         case "error", "session.error":
-            // Never surface the raw message, which can contain credentials.
-            let code = event.error?.code ?? "unknown"
-            let safe = code.wholeMatch(of: /[a-z_0-9]{1,64}/) != nil
-            throw TranslationError.api(safe ? code : "unknown")
+            throw TranslationError.api("unknown")
         default: break
         }
         return nil
@@ -67,7 +82,10 @@ enum RealtimeTranslation {
         return String(decoding: try JSONSerialization.data(withJSONObject: event), as: UTF8.self)
     }
 
-    static func translate(key: String, audio: Audio) async throws -> String {
+    static func translate(key: String, capture: (@MainActor @Sendable () throws -> Audio)?) async throws -> String {
+        guard !key.isEmpty, key.utf8.allSatisfy({ (33...126).contains($0) }) else {
+            throw TranslationError.invalidKey
+        }
         let url = URL(string: "wss://api.openai.com/v1/realtime/translations?model=gpt-realtime-translate")!
         var request = URLRequest(url: url)
         request.setValue("Bearer " + key, forHTTPHeaderField: "Authorization")
@@ -75,39 +93,72 @@ enum RealtimeTranslation {
         defer { session.invalidateAndCancel() }
         let socket = session.webSocketTask(with: request)
         socket.resume()
-        do {
-            return try await withTaskCancellationHandler {
+        defer { socket.cancel(with: .goingAway, reason: nil) }
+        return try await withTaskCancellationHandler {
+            do {
                 try await socket.send(.string(try sessionUpdate()))
-                async let result = receive(socket)
-                defer { socket.cancel(with: .goingAway, reason: nil) }
-                for try await chunk in audio {
-                    try Task.checkCancellation()
-                    let encoded = chunk.base64EncodedString()
-                    try await socket.send(.string(#"{"type":"session.input_audio_buffer.append","audio":"\#(encoded)"}"#))
+                var setup = TranslationTranscript()
+                while !setup.ready {
+                    _ = try setup.consume(try await read(socket))
                 }
+            } catch {
+                throw diagnose(error, socket, "Realtime bağlantısı")
+            }
+            try Task.checkCancellation()
+            guard let capture else {
                 try await socket.send(.string(#"{"type":"session.close"}"#))
-                return try await result
-            } onCancel: {
-                socket.cancel(with: .goingAway, reason: nil)
+                return ""
             }
-        } catch let error as URLError {
-            if let response = socket.response as? HTTPURLResponse, response.statusCode >= 400 {
-                throw TranslationError.http(response.statusCode)
+            let audio = try await capture()
+            // Observe server failures while the microphone is still running.
+            return try await withThrowingTaskGroup(of: String?.self) { group in
+                group.addTask {
+                    do {
+                        var transcript = TranslationTranscript()
+                        while true {
+                            if let text = try transcript.consume(try await read(socket)) { return text }
+                        }
+                    } catch {
+                        throw diagnose(error, socket, "Cavabın alınması")
+                    }
+                }
+                group.addTask {
+                    do {
+                        for try await chunk in audio {
+                            try Task.checkCancellation()
+                            let encoded = chunk.base64EncodedString()
+                            try await socket.send(.string(#"{"type":"session.input_audio_buffer.append","audio":"\#(encoded)"}"#))
+                        }
+                        try await socket.send(.string(#"{"type":"session.close"}"#))
+                        return nil
+                    } catch {
+                        throw diagnose(error, socket, "Səsin göndərilməsi")
+                    }
+                }
+                defer {
+                    group.cancelAll()
+                    socket.cancel(with: .goingAway, reason: nil)
+                }
+                while let result = try await group.next() {
+                    if let result { return result }
+                }
+                throw TranslationError.malformed
             }
-            throw TranslationError.network(error.errorCode)
+        } onCancel: {
+            socket.cancel(with: .goingAway, reason: nil)
         }
     }
 
-    private static func receive(_ socket: URLSessionWebSocketTask) async throws -> String {
-        var transcript = TranslationTranscript()
-        while true {
-            let data: Data
-            switch try await socket.receive() {
-            case .string(let json): data = Data(json.utf8)
-            case .data(let bytes): data = bytes
-            @unknown default: throw TranslationError.connection
-            }
-            if let text = try transcript.consume(data) { return text }
+    private static func diagnose(_ error: Error, _ socket: URLSessionWebSocketTask, _ stage: String) -> TranslationError {
+        .diagnose(error, at: stage, http: (socket.response as? HTTPURLResponse)?.statusCode,
+                  close: socket.closeCode.rawValue)
+    }
+
+    private static func read(_ socket: URLSessionWebSocketTask) async throws -> Data {
+        switch try await socket.receive() {
+        case .string(let json): return Data(json.utf8)
+        case .data(let bytes): return bytes
+        @unknown default: throw TranslationError.malformed
         }
     }
 }

@@ -164,14 +164,14 @@ cat > "$app/Contents/Info.plist" <<PLIST
 	<string>$build_configuration</string>
 	<!-- Microphone: local sherpa-onnx transcription of spoken requests. -->
 	<key>NSMicrophoneUsageDescription</key>
-	<string>Skyfall listens for your spoken requests through the local voice stack. Audio is processed on this Mac and never leaves it.</string>
+	<string>Skyfall processes voice locally by default. The optional GPT Realtime panel sends your microphone audio to OpenAI when you start recording.</string>
 	<!-- Screen capture: window thumbnails and the vision fallback. -->
 	<key>NSScreenCaptureUsageDescription</key>
 	<string>Skyfall captures a small thumbnail of the target window for the target chip. Captures stay on this Mac.</string>
 	<!-- Speech: SkyfallVoice links the Speech framework (the Apple SpeechAnalyzer
 	     voice benchmark candidate compiles into the binary). -->
 	<key>NSSpeechRecognitionUsageDescription</key>
-	<string>Skyfall transcribes your spoken requests with the local voice stack. Speech never leaves this Mac.</string>
+	<string>Apple speech recognition runs locally. The separate GPT Realtime mode sends audio to OpenAI.</string>
 </dict>
 </plist>
 PLIST

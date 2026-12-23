@@ -49,3 +49,31 @@ import Testing
         #expect(!error.localizedDescription.contains("secret"))
     }
 }
+
+@Test func realtimeRequiresAcknowledgement() throws {
+    var state = TranslationTranscript()
+    _ = try state.consume(Data(#"{"type":"session.created"}"#.utf8))
+    #expect(!state.ready)
+    _ = try state.consume(Data(#"{"type":"session.updated","session":{"type":"translation"}}"#.utf8))
+    #expect(state.ready)
+}
+
+@Test func realtimeRecognizesErrorsWithoutEventType() {
+    var state = TranslationTranscript()
+    let data = Data(#"{"error":{"code":"model_not_found","message":"secret"}}"#.utf8)
+    do {
+        _ = try state.consume(data)
+        Issue.record("Expected a model access error")
+    } catch {
+        #expect(error.localizedDescription.contains("model_not_found"))
+        #expect(!error.localizedDescription.contains("secret"))
+    }
+}
+
+@Test func realtimeDiagnosesFoundationErrorsWithoutLeakingDetails() {
+    let failure = NSError(domain: "Audio", code: 42, userInfo: [NSLocalizedDescriptionKey: "secret"])
+    let audio = TranslationError.diagnose(failure, at: "Mikrofon").localizedDescription
+    #expect(audio.contains("Mikrofon") && audio.contains("42") && !audio.contains("secret"))
+    let denied = TranslationError.diagnose(failure, at: "Setup", http: 403)
+    #expect(denied.localizedDescription.contains("403"))
+}

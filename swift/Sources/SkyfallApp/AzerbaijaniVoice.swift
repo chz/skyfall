@@ -94,31 +94,51 @@ final class AzerbaijaniVoice: NSObject, NSWindowDelegate, ObservableObject {
         action?(text)
     }
 
-    func start() {
+    func start(checkOnly: Bool = false) {
         let token = key.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !busy, !token.isEmpty else { return }
         busy = true
-        command = ""
-        status = "Mikrofon hazırlanır…"
+        if !checkOnly { command = "" }
+        status = "Realtime bağlantısı yoxlanır…"
         job = Task {
             do {
-                let allowed = await AVCaptureDevice.requestAccess(for: .audio)
-                try Task.checkCancellation()
-                guard allowed else { throw TranslationError.microphone }
-                let audio = try capture()
-                recording = true
-                status = "Dinləyirəm… (maksimum 30 saniyə)"
-                timer = Task {
-                    try? await Task.sleep(for: .seconds(30))
-                    if !Task.isCancelled { finish() }
+                if !checkOnly {
+                    let allowed = await AVCaptureDevice.requestAccess(for: .audio)
+                    try Task.checkCancellation()
+                    guard allowed else { throw TranslationError.microphone }
                 }
-                let text = try await RealtimeTranslation.translate(key: token, audio: audio)
-                try Task.checkCancellation()
-                command = text
-                status = "Tərcüməni yoxla və lazım olsa düzəlt."
+                timer = Task {
+                    try? await Task.sleep(for: .seconds(15))
+                    guard !Task.isCancelled else { return }
+                    cancel()
+                    status = "Realtime bağlantısı üçün vaxt bitdi."
+                }
+                if checkOnly {
+                    _ = try await RealtimeTranslation.translate(key: token, capture: nil)
+                    try Task.checkCancellation()
+                    status = "Realtime hazırdır. Mikrofon yoxlanılmayıb."
+                } else {
+                    let text = try await RealtimeTranslation.translate(key: token) { [self] in
+                        try Task.checkCancellation()
+                        timer?.cancel()
+                        let audio: RealtimeTranslation.Audio
+                        do { audio = try capture() }
+                        catch { throw TranslationError.diagnose(error, at: "Mikrofon") }
+                        recording = true
+                        status = "Dinləyirəm… (maksimum 30 saniyə)"
+                        timer = Task {
+                            try? await Task.sleep(for: .seconds(30))
+                            if !Task.isCancelled { finish() }
+                        }
+                        return audio
+                    }
+                    try Task.checkCancellation()
+                    command = text
+                    status = "Tərcüməni yoxla və lazım olsa düzəlt."
+                }
             } catch {
                 guard !Task.isCancelled else { return }
-                status = ((error as? TranslationError) ?? .connection).localizedDescription
+                status = TranslationError.diagnose(error, at: "Realtime").localizedDescription
             }
             cancel()
         }
@@ -175,7 +195,9 @@ private struct AzerbaijaniVoiceView: View {
                 .fixedSize(horizontal: false, vertical: true)
             SecureField("OpenAI API açarı (yalnız bu sessiya üçün)", text: $model.key)
                 .disabled(model.busy)
-            Text(model.status).font(.callout)
+            Text(model.status).font(.callout).textSelection(.enabled)
+                .lineLimit(2, reservesSpace: true)
+                .frame(maxWidth: .infinity, alignment: .leading)
             TextField("İngiliscə əmr", text: $model.command)
                 .disabled(model.busy)
             HStack {
@@ -185,6 +207,8 @@ private struct AzerbaijaniVoiceView: View {
                 if model.recording {
                     Button("Bitir") { model.finish() }
                 } else {
+                    Button("Bağlantını yoxla") { model.start(checkOnly: true) }
+                        .disabled(model.busy || model.key.isEmpty)
                     Button("Danış") { model.start() }
                         .disabled(model.busy || model.key.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                 }
@@ -193,7 +217,7 @@ private struct AzerbaijaniVoiceView: View {
             }
         }
         .padding(20)
-        .frame(width: 440)
+        .frame(width: 500)
     }
 }
 
